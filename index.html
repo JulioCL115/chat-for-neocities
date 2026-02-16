@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Chat P2P por Sala (Texto + Audio)</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #101826;
+        --card: #182338;
+        --card-alt: #1d2d47;
+        --text: #edf3ff;
+        --muted: #a8bbdd;
+        --good: #68de9e;
+        --warn: #ffc84f;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        background: radial-gradient(circle at top, #1b2b4a, var(--bg) 52%);
+        color: var(--text);
+        min-height: 100vh;
+      }
+      .container {
+        max-width: 980px;
+        margin: 0 auto;
+        padding: 1.25rem;
+        display: grid;
+        gap: 1rem;
+      }
+      .card {
+        background: linear-gradient(145deg, var(--card), var(--card-alt));
+        border: 1px solid #2c4062;
+        border-radius: 12px;
+        padding: 1rem;
+      }
+      h1, h2 { margin: 0 0 0.5rem; }
+      p, li { color: var(--muted); }
+      .status { font-weight: 700; color: var(--warn); }
+      .status.connected { color: var(--good); }
+      .controls, .chat-form { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+      button {
+        border: none;
+        padding: 0.65rem 0.9rem;
+        border-radius: 8px;
+        background: #2d6fca;
+        color: white;
+        cursor: pointer;
+        font-weight: 600;
+      }
+      button.secondary { background: #445b80; }
+      button:disabled { opacity: 0.6; cursor: not-allowed; }
+      textarea, input[type='text'] {
+        width: 100%;
+        border-radius: 8px;
+        border: 1px solid #355282;
+        background: #0f1a2f;
+        color: var(--text);
+        padding: 0.6rem;
+      }
+      textarea { min-height: 92px; resize: vertical; }
+      input[type='text'] { flex: 1; min-width: 180px; }
+      .messages {
+        list-style: none;
+        padding: 0;
+        margin: 0;
+        display: grid;
+        gap: 0.5rem;
+        max-height: 260px;
+        overflow-y: auto;
+      }
+      .messages li {
+        padding: 0.55rem 0.7rem;
+        border-radius: 8px;
+        background: #122033;
+        border: 1px solid #2a3d5e;
+      }
+      .messages .me { border-color: #346ac5; }
+      .small { font-size: 0.9rem; }
+    </style>
+  </head>
+  <body>
+    <main class="container">
+      <section class="card">
+        <h1>Sala P2P (Texto + Audio)</h1>
+        <p>Estado: <span id="status" class="status">Desconectado</span></p>
+        <ol class="small">
+          <li><strong>Crear sala:</strong> genera “Código de sala” y se lo pasás al otro usuario.</li>
+          <li><strong>Unirse a sala:</strong> el otro pega ese código, toca “Unirme”, y te devuelve su “Respuesta de unión”.</li>
+          <li>El creador pega la respuesta y toca “Confirmar unión”.</li>
+          <li>Cuando conecta, ambos usan el chat de texto y audio en la misma sala.</li>
+        </ol>
+      </section>
+
+      <section class="card">
+        <h2>Sala</h2>
+        <div class="controls">
+          <button id="createRoomBtn">Crear sala</button>
+          <button id="joinRoomBtn" class="secondary">Unirme a sala</button>
+          <button id="confirmJoinBtn" class="secondary">Confirmar unión</button>
+        </div>
+
+        <label for="roomCode">Código de sala (enviar al otro usuario):</label>
+        <textarea id="roomCode" readonly placeholder="Se genera al crear sala..."></textarea>
+
+        <label for="roomCodeInput">Código de sala recibido (para unirse):</label>
+        <textarea id="roomCodeInput" placeholder="Pegá el código de sala..."></textarea>
+
+        <label for="joinResponse">Respuesta de unión (enviar al creador):</label>
+        <textarea id="joinResponse" readonly placeholder="Se genera al unirse..."></textarea>
+
+        <label for="joinResponseInput">Respuesta de unión recibida (creador):</label>
+        <textarea id="joinResponseInput" placeholder="Pegá la respuesta para finalizar..."></textarea>
+      </section>
+
+      <section class="card">
+        <h2>Audio de sala</h2>
+        <div class="controls">
+          <button id="micBtn">Activar micrófono</button>
+          <button id="muteBtn" class="secondary" disabled>Silenciar</button>
+        </div>
+        <audio id="remoteAudio" autoplay controls></audio>
+      </section>
+
+      <section class="card">
+        <h2>Chat de texto de sala</h2>
+        <ul id="messages" class="messages"></ul>
+        <form id="chatForm" class="chat-form">
+          <input id="chatInput" type="text" autocomplete="off" placeholder="Escribí un mensaje..." />
+          <button type="submit">Enviar</button>
+        </form>
+      </section>
+    </main>
+
+    <script>
+      const statusEl = document.getElementById('status');
+      const createRoomBtn = document.getElementById('createRoomBtn');
+      const joinRoomBtn = document.getElementById('joinRoomBtn');
+      const confirmJoinBtn = document.getElementById('confirmJoinBtn');
+      const roomCodeEl = document.getElementById('roomCode');
+      const roomCodeInputEl = document.getElementById('roomCodeInput');
+      const joinResponseEl = document.getElementById('joinResponse');
+      const joinResponseInputEl = document.getElementById('joinResponseInput');
+      const messagesEl = document.getElementById('messages');
+      const chatForm = document.getElementById('chatForm');
+      const chatInput = document.getElementById('chatInput');
+      const micBtn = document.getElementById('micBtn');
+      const muteBtn = document.getElementById('muteBtn');
+      const remoteAudio = document.getElementById('remoteAudio');
+
+      const peer = new RTCPeerConnection({
+        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+      });
+
+      let dataChannel;
+      let localStream;
+      let isMuted = false;
+
+      const audioTransceiver = peer.addTransceiver('audio', { direction: 'sendrecv' });
+
+      const setStatus = (text, connected = false) => {
+        statusEl.textContent = text;
+        statusEl.classList.toggle('connected', connected);
+      };
+
+      const appendMessage = (message, fromMe = false) => {
+        const li = document.createElement('li');
+        li.textContent = `${fromMe ? 'Yo' : 'Sala'}: ${message}`;
+        if (fromMe) li.classList.add('me');
+        messagesEl.append(li);
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+      };
+
+      const toCode = (description) => btoa(JSON.stringify(description));
+      const fromCode = (encoded) => JSON.parse(atob(encoded.trim()));
+
+      const waitForIceGatheringComplete = () =>
+        new Promise((resolve) => {
+          if (peer.iceGatheringState === 'complete') return resolve();
+          const handler = () => {
+            if (peer.iceGatheringState === 'complete') {
+              peer.removeEventListener('icegatheringstatechange', handler);
+              resolve();
+            }
+          };
+          peer.addEventListener('icegatheringstatechange', handler);
+        });
+
+      const setupDataChannel = (channel) => {
+        dataChannel = channel;
+        dataChannel.onopen = () => setStatus('Conectado a la sala', true);
+        dataChannel.onclose = () => setStatus('Desconectado');
+        dataChannel.onmessage = (event) => appendMessage(event.data, false);
+      };
+
+      peer.ondatachannel = (event) => setupDataChannel(event.channel);
+      peer.ontrack = (event) => { remoteAudio.srcObject = event.streams[0]; };
+      peer.onconnectionstatechange = () => {
+        if (peer.connectionState === 'connected') setStatus('Conectado a la sala', true);
+        if (['failed', 'disconnected', 'closed'].includes(peer.connectionState)) setStatus('Desconectado');
+      };
+
+      createRoomBtn.addEventListener('click', async () => {
+        try {
+          if (!dataChannel || dataChannel.readyState === 'closed') {
+            setupDataChannel(peer.createDataChannel('room-chat'));
+          }
+          const offer = await peer.createOffer();
+          await peer.setLocalDescription(offer);
+          await waitForIceGatheringComplete();
+          roomCodeEl.value = toCode(peer.localDescription);
+        } catch {
+          alert('No se pudo crear la sala.');
+        }
+      });
+
+      joinRoomBtn.addEventListener('click', async () => {
+        try {
+          const roomOffer = fromCode(roomCodeInputEl.value);
+          await peer.setRemoteDescription(roomOffer);
+          const answer = await peer.createAnswer();
+          await peer.setLocalDescription(answer);
+          await waitForIceGatheringComplete();
+          joinResponseEl.value = toCode(peer.localDescription);
+        } catch {
+          alert('Código de sala inválido.');
+        }
+      });
+
+      confirmJoinBtn.addEventListener('click', async () => {
+        try {
+          const joinAnswer = fromCode(joinResponseInputEl.value);
+          await peer.setRemoteDescription(joinAnswer);
+        } catch {
+          alert('Respuesta de unión inválida.');
+        }
+      });
+
+      micBtn.addEventListener('click', async () => {
+        try {
+          if (!localStream) {
+            localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+            const [audioTrack] = localStream.getAudioTracks();
+            await audioTransceiver.sender.replaceTrack(audioTrack || null);
+          }
+          micBtn.disabled = true;
+          micBtn.textContent = 'Micrófono activo';
+          muteBtn.disabled = false;
+        } catch {
+          alert('Se necesita permiso de micrófono para audio.');
+        }
+      });
+
+      muteBtn.addEventListener('click', () => {
+        if (!localStream) return;
+        isMuted = !isMuted;
+        localStream.getAudioTracks().forEach((track) => { track.enabled = !isMuted; });
+        muteBtn.textContent = isMuted ? 'Activar audio' : 'Silenciar';
+      });
+
+      chatForm.addEventListener('submit', (event) => {
+        event.preventDefault();
+        const message = chatInput.value.trim();
+        if (!message) return;
+        if (!dataChannel || dataChannel.readyState !== 'open') {
+          alert('Todavía no estás conectado a la sala.');
+          return;
+        }
+        dataChannel.send(message);
+        appendMessage(message, true);
+        chatInput.value = '';
+      });
+    </script>
+  </body>
+</html>
